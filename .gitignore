@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dev-dist/
+.vite/
+*.tsbuildinfo
+
+*.log
+
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
