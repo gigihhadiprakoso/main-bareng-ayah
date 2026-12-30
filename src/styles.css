@@ -107,20 +107,19 @@ h1 { font-size: clamp(2rem, 7vw, 3.4rem); line-height: 1.06; letter-spacing: -.0
 .activity-card { position: relative; text-align: center; overflow: hidden; padding: clamp(28px, 6vw, 52px); background: #fffdf7; border: 2px solid #f1e3bd; box-shadow: 0 16px 45px #81683218; border-radius: 30px; }
 .activity-card::after { content: ""; position: absolute; width: 160px; height: 160px; border-radius: 50%; background: #e5f8f3; top: -76px; right: -67px; z-index: 0; }
 .activity-card > * { position: relative; z-index: 1; }
-.activity-card.camera-mode { color: #fff; background: linear-gradient(180deg, #122b3c9c, #0f2536a8); border-color: #ffffff55; box-shadow: 0 16px 45px #0007; backdrop-filter: blur(3px); }
+.activity-card.camera-mode { color: #fff; background: linear-gradient(180deg, #122b3c9c, #0f2536a8); border-color: #ffffff55; box-shadow: 0 16px 45px #0007; }
 .activity-card.camera-mode::after { background: #49d7c34a; }
 .activity-card.camera-mode .eyebrow { color: #ffdb6c; }
 .activity-card.camera-mode .parent-prompt { color: #f2fffd; background: #0d263aa8; border: 1px solid #ffffff33; }
 .activity-card.camera-mode .notice { color: #fff; }.activity-card.camera-mode .notice.success { color: #aaffda; }
-.activity-card.camera-mode .camera-status { color: #bfffee; }
+.activity-card.camera-mode .camera-status { color: #bfffee; margin: 5px 0 0; }
 .camera-playing .progress-row { display: none; }
 .camera-playing .activity-card.camera-mode { position: fixed; z-index: 3; top: 66px; left: 13px; right: 13px; width: auto; margin: 0; min-height: 0; padding: 12px 15px; border-radius: 17px; background: #112a3bd4; box-shadow: 0 6px 20px #0006; }
 .camera-playing .activity-card.camera-mode .activity-emoji,
 .camera-playing .activity-card.camera-mode .eyebrow,
-.camera-playing .activity-card.camera-mode .parent-prompt,
-.camera-playing .activity-card.camera-mode .camera-status { display: none; }
+.camera-playing .activity-card.camera-mode .parent-prompt { display: none; }
 .camera-playing .activity-card.camera-mode h1 { font-size: clamp(1.2rem, 4.8vw, 1.85rem); line-height: 1.16; margin: 0; letter-spacing: -.025em; }
-.camera-playing .activity-card.camera-mode .notice { position: fixed; z-index: 3; top: 132px; left: 24px; right: 24px; text-align: center; text-shadow: 0 1px 4px #000; }
+.camera-playing .activity-card.camera-mode .notice { margin: 5px 0 0; }
 .camera-playing .activity-card.camera-mode .activity-actions { position: static; display: block; }
 .camera-playing .activity-card.camera-mode .button { position: fixed; z-index: 3; bottom: 18px; min-height: 48px; padding: 10px 16px; }
 .camera-playing .activity-card.camera-mode .round { left: 13px; width: 48px; padding: 0; }
@@ -139,5 +138,6 @@ h1 { font-size: clamp(2rem, 7vw, 3.4rem); line-height: 1.06; letter-spacing: -.0
   .topbar { margin-bottom: 17px; }.brand { font-size: .94rem; }.timer { font-size: .87rem; padding: 8px 10px; }
   .card, .activity-card { border-radius: 24px; }
   .setup-actions .button { width: 100%; }
-  .activity-actions .primary { width: calc(100% - 66px); }
+  .activity-card:not(.camera-mode) .activity-actions .primary { width: calc(100% - 66px); }
+  .camera-playing .activity-card.camera-mode .button:not(.round) { padding-inline: 10px; font-size: .9rem; }
 }

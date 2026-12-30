@@ -1,56 +1,126 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { instructions, reactions, type Cue } from "../data/narration";
 
-function chooseWarmIndonesianVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
-  const indonesianVoices = voices.filter((voice) => voice.lang.toLowerCase().startsWith("id"));
-  const candidates = indonesianVoices.length ? indonesianVoices : voices;
-  if (!candidates.length) return null;
+const lines = { ...instructions, ...reactions };
+const files = import.meta.glob<string>("../audio/*.{wav,mp3,m4a}", {
+  eager: true, query: "?url", import: "default"
+});
+const recordings = new Map(Object.entries(files).map(([path, url]) => [
+  path.split("/").pop()!.split(".")[0], url
+]));
 
-  const score = (voice: SpeechSynthesisVoice) => {
-    const name = voice.name.toLowerCase();
-    let value = voice.lang.toLowerCase().startsWith("id") ? 100 : 0;
-    if (/(siri|natural|neural|enhanced)/.test(name)) value += 40;
-    if (/(google|microsoft|apple)/.test(name)) value += 20;
-    if (voice.localService) value += 4;
-    return value;
-  };
-
-  return [...candidates].sort((left, right) => score(right) - score(left))[0];
+// Cache juga permintaan yang masih berjalan saat tombol ulangi ditekan.
+const clips = new Map<string, Promise<AudioBuffer>>();
+function loadClip(ctx: AudioContext, url: string) {
+  const existing = clips.get(url);
+  if (existing) return existing;
+  const pending = fetch(url, { signal: AbortSignal.timeout?.(3500) })
+    .then(response => {
+      if (!response.ok) throw new Error("Rekaman tidak tersedia");
+      return response.arrayBuffer();
+    })
+    .then(bytes => ctx.decodeAudioData(bytes))
+    .catch(error => {
+      clips.delete(url);
+      throw error;
+    });
+  clips.set(url, pending);
+  return pending;
 }
 
 export function useSpeech() {
   const [enabled, setEnabled] = useState(() => localStorage.getItem("main-ayah-sound") !== "off");
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const context = useRef<AudioContext | null>(null);
+  const cancel = useRef<(() => void) | null>(null);
+  const stop = useCallback(() => cancel.current?.(), []);
 
-  useEffect(() => {
-    const updateVoices = () => setVoices(window.speechSynthesis?.getVoices() ?? []);
-    updateVoices();
-    window.speechSynthesis?.addEventListener("voiceschanged", updateVoices);
-    return () => window.speechSynthesis?.removeEventListener("voiceschanged", updateVoices);
-  }, []);
-
-  const selectedVoice = useMemo(() => chooseWarmIndonesianVoice(voices), [voices]);
+  // Buka audio dalam klik pengguna, sebelum menunggu izin kamera di ponsel.
+  const prepare = useCallback(() => {
+    if (!enabled || !recordings.size || !window.AudioContext) return;
+    try {
+      context.current ??= new AudioContext();
+      if (context.current.state !== "running") void context.current.resume().catch(() => {});
+    } catch {
+      context.current = null;
+    }
+  }, [enabled]);
 
   useEffect(() => {
     localStorage.setItem("main-ayah-sound", enabled ? "on" : "off");
-  }, [enabled]);
+    if (!enabled) stop();
+  }, [enabled, stop]);
 
-  const speak = useCallback(
-    (message: string, mood: "invite" | "celebrate" | "gentle" = "invite") => {
-      if (!enabled || !("speechSynthesis" in window)) return;
-      window.speechSynthesis.cancel();
-      const spokenMessage = mood === "invite" ? `Yuk, ${message}` : message;
-      const utterance = new SpeechSynthesisUtterance(spokenMessage);
-      utterance.lang = "id-ID";
-      utterance.voice = selectedVoice;
-      utterance.volume = 1;
-      utterance.rate = mood === "celebrate" ? 0.98 : mood === "gentle" ? 0.84 : 0.91;
-      utterance.pitch = mood === "celebrate" ? 1.22 : mood === "gentle" ? 0.95 : 1.08;
-      window.speechSynthesis.speak(utterance);
-    },
-    [enabled, selectedVoice]
-  );
+  useEffect(() => () => {
+    stop();
+    void context.current?.close();
+    context.current = null;
+  }, [stop]);
 
-  useEffect(() => () => window.speechSynthesis?.cancel(), []);
+  const speak = useCallback(async (cue: Cue) => {
+    stop();
+    if (!enabled) return;
+    prepare();
+    const ctx = context.current;
+    const url = recordings.get(cue);
+    return new Promise<void>(resolve => {
+      let source: AudioBufferSourceNode | undefined;
+      let player: HTMLAudioElement | undefined;
+      let utterance: SpeechSynthesisUtterance | undefined;
+      const finish = () => {
+        if (cancel.current !== finish) return;
+        cancel.current = null;
+        window.clearTimeout(timeout);
+        if (source) {
+          source.onended = null;
+          source.stop();
+        }
+        if (player) {
+          player.onended = null;
+          player.pause();
+        }
+        if (utterance) window.speechSynthesis.cancel();
+        resolve();
+      };
+      cancel.current = finish;
+      const timeout = window.setTimeout(finish, 9000);
 
-  return { enabled, setEnabled, speak, voiceName: selectedVoice?.name ?? "Suara perangkat" };
+      const fallback = () => {
+        if (cancel.current !== finish) return;
+        if (!window.speechSynthesis) return finish();
+        utterance = new SpeechSynthesisUtterance(lines[cue]);
+        utterance.lang = "id-ID";
+        const voices = window.speechSynthesis.getVoices().filter(v => /^id([-_]|$)/i.test(v.lang));
+        utterance.voice = voices.find(v => /natural|neural|enhanced|siri/i.test(v.name)) ?? voices[0] ?? null;
+        if (cue === "help" || cue === "eyes" || cue === "hands_to_chest" || cue === "self_hug") {
+          utterance.rate = 0.9;
+        }
+        utterance.onend = utterance.onerror = finish;
+        window.speechSynthesis.speak(utterance);
+      };
+      if (!url) return fallback();
+      // Pertahankan suara narator jika Web Audio tidak tersedia di perangkat.
+      const playFile = () => {
+        if (cancel.current !== finish) return;
+        player = new Audio(url);
+        player.onended = finish;
+        player.play().catch(fallback);
+      };
+      if (!ctx) return playFile();
+      loadClip(ctx, url)
+        .then(buffer => {
+          if (cancel.current !== finish) return;
+          if (ctx.state !== "running") return playFile();
+          const clip = ctx.createBufferSource();
+          clip.buffer = buffer;
+          clip.connect(ctx.destination);
+          clip.onended = finish;
+          clip.start();
+          source = clip;
+        })
+        .catch(playFile);
+    });
+  }, [enabled, prepare, stop]);
+
+  return { enabled, setEnabled, speak, stop, prepare,
+    voiceName: recordings.size ? "Narator perempuan" : "Suara perangkat" };
 }

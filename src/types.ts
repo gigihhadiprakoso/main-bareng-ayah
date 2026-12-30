@@ -32,4 +32,4 @@ export type Activity = {
   framing: "face" | "full";
 };
 
-export type CameraStatus = "off" | "starting" | "ready" | "unsupported" | "error";
+export type CameraStatus = "off" | "starting" | "loading" | "ready" | "preview" | "error";

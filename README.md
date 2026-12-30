@@ -30,11 +30,28 @@ Gerak Bersama hanya memakai tubuh bagian atas. Aktivitas lutut dan kaki tetap te
 | Kamera | MediaDevices API (`getUserMedia`) |
 | Deteksi | MediaPipe Tasks Vision: Pose, Face, dan Hand Landmarker |
 | Tracing | Canvas 2D |
-| Narasi | Web Speech API (`speechSynthesis`) |
+| Narasi | Web Audio API untuk klip lokal dan Web Speech API sebagai cadangan |
 | PWA dan cache | `vite-plugin-pwa`, Workbox |
 | Preferensi suara | `localStorage` |
 
-Aplikasi tidak memerlukan backend, database, file `.env`, atau API key. Narator saat ini memakai suara browser/perangkat dengan variasi tempo dan pitch; audio AI prarekaman belum tersedia.
+Aplikasi tidak memerlukan backend, database, file `.env`, atau API key. Game menyertakan 23 klip MP3 narator perempuan berbahasa Indonesia (suara B dari preview), dibuat dengan Sound. Instruksi dan respons diputar dari aset game. Jika klip gagal dimuat atau diputar, game mencoba suara bahasa Indonesia dari perangkat.
+
+### Mengganti suara narator
+
+Simpan satu rekaman per kalimat di `src/audio/` dalam format WAV, MP3, atau M4A. Gunakan nama dari `src/data/narration.ts`, misalnya `nose.mp3`, `hands_up.mp3`, atau `great.mp3`. Pilih satu format per nama. Naskah ini mencakup 16 instruksi, tiga pujian, respons untuk kedua tombol manual, bantuan, dan penutup. Teks singkat di layar diatur terpisah di `src/data/activities.ts`.
+
+Untuk menyiapkan naskah rekaman dengan arahan gaya bicara, gunakan Node.js 22.12+ dan jalankan perintah berikut.
+
+```bash
+npm run --silent narration
+npm run --silent narration -- nose great arms_wide
+```
+
+Perintah pertama hanya menyertakan nama klip yang belum ada di `src/audio/`. Jika teks atau gaya berubah, sebutkan nama klip seperti pada perintah kedua. Skrip menghasilkan JSON lokal tanpa memanggil API. Gunakan `caption`, `transcript`, dan `seconds` bersama profil B di Sound. Arahan di dalam kurung siku mengatur cara membawakan kalimat. Sesuaikan arahan dan durasi di `scripts/narration.mjs`. Dengarkan hasilnya, periksa pelafalan dan batas tiap kalimat, lalu simpan klip terpisah. Teks untuk suara cadangan tetap bebas dari arahan.
+
+Setelah mengganti rekaman, jalankan ulang server pengembangan atau buat ulang build produksi. PWA menyimpan rekaman untuk pemutaran offline. Web Audio menyimpan hasil dekode selama halaman terbuka. Jika Web Audio tidak bisa memutar klip, game mencoba elemen audio HTML sebelum menggunakan suara perangkat. Permainan dan build tidak memanggil API pembuatan suara.
+
+Deteksi kamera langsung menampilkan pujian di layar. Narator menunggu instruksi selesai sebelum mengucapkan pujian. Tombol ulangi memulai kembali waktu tunggu bantuan selama 15 detik setelah rekaman selesai. Tombol manual tetap bisa memotong instruksi.
 
 ## Prasyarat
 
@@ -71,7 +88,7 @@ Alamat HTTP jaringan lokal seperti `http://192.168.1.10:5173` dapat dipakai untu
 
 1. Tekan **Mulai bermain**, lalu pilih durasi 3 atau 5 menit.
 2. Pilih **Kenali Tubuhku** atau **Gerak Bersama**.
-3. Pilih bermain dengan kamera atau tanpa kamera.
+3. Pilih bermain dengan kamera atau tanpa kamera. Setelah akses kamera diizinkan, gambar muncul sambil game menyiapkan deteksi gerakan.
 4. Ikuti instruksi bersama anak. Saat deteksi berhasil, game melanjutkan aktivitas secara otomatis.
 5. Gunakan **Lewati** atau **Sudah mencoba** untuk melanjutkan secara manual. Keduanya tetap tersedia dalam mode kamera.
 6. Saat waktu habis, ikuti ajakan bermain tanpa layar. Untuk kembali lebih awal, tekan nama aplikasi di bagian atas.
@@ -101,11 +118,11 @@ Pada browser yang mendukung, pilih **Install app** atau **Tambahkan ke Layar Uta
 - Video kamera hanya diproses di browser perangkat dan tidak direkam atau dikirim ke server.
 - Tidak ada akun, database, iklan, atau analitik pihak ketiga.
 - Mikrofon tidak diminta. Preferensi suara tersimpan dengan key `main-ayah-sound` di `localStorage`.
-- Saat kamera pertama kali dimulai, aplikasi mengunduh runtime WASM dari jsDelivr dan model dari Google Cloud Storage. Unduhan ini merupakan permintaan jaringan eksternal, tetapi tidak menyertakan frame kamera.
+- Runtime WASM MediaPipe dimuat dari server game. Saat kamera pertama kali dimulai, aplikasi mengunduh model dari Google Cloud Storage tanpa mengirim gambar kamera.
 - Build produksi menyimpan aset aplikasi melalui service worker. Model dan runtime memakai cache saat berhasil dimuat di bawah kendali service worker; jangan menganggap semuanya tersedia offline hanya karena beranda sudah terbuka.
 - Untuk memeriksa offline, buka build produksi saat online, muat ulang setelah service worker aktif, mulai mode kamera sampai siap, lalu coba lagi tanpa jaringan. Cache dapat hilang ketika data situs dibersihkan atau browser membebaskan penyimpanan.
-- Suara bergantung pada voice yang disediakan perangkat. Sebagian voice memakai layanan jaringan, sehingga suara belum tentu tersedia offline dan teks instruksi dapat diproses penyedia voice.
-- Saat kamera ditolak atau gagal disiapkan, aplikasi melanjutkan permainan tanpa deteksi.
+- Rekaman diputar dari aset aplikasi. Saat memakai suara cadangan, sebagian perangkat mengirim teks ke penyedia suara dan memerlukan koneksi internet.
+- Jika akses kamera ditolak, periksa izin lalu coba lagi atau pilih **Main tanpa kamera**. Jika hanya deteksi yang gagal, preview tetap aktif dan kedua tombol manual bisa digunakan.
 
 ## Cara kerja dan batasan deteksi
 
@@ -119,7 +136,6 @@ Batasan versi saat ini:
 - Tracing telinga dan pipi berupa area perkiraan dari batas wajah; kepala memakai kontur wajah.
 - Aktivitas tepuk tangan mendeteksi tangan berdekatan, bukan menghitung tepukan atau mendengar bunyinya.
 - Tangan yang menutupi wajah, pencahayaan kurang, dan bagian tubuh di luar frame dapat membuat deteksi gagal atau keliru.
-- Ekspresi narator bergantung pada voice perangkat. Integrasi TTS neural dan klip audio AI belum diimplementasikan.
 
 ## Struktur proyek
 
@@ -129,9 +145,11 @@ main-bareng-ayah/
 ├── src/
 │   ├── App.tsx                 # Alur layar, timer, dan kontrol aktivitas
 │   ├── FaceTrace.tsx           # Tracing wajah dan tubuh pada canvas
+│   ├── audio/                  # 23 klip MP3 narator perempuan
 │   ├── data/activities.ts      # Konten kedua kategori
+│   ├── data/narration.ts       # Naskah lisan dan nama klip
 │   ├── hooks/useCameraMotion.ts # Kamera dan pemeriksaan gerakan
-│   ├── hooks/useSpeech.ts      # Pemilihan voice dan narasi
+│   ├── hooks/useSpeech.ts      # Pemutaran rekaman dan suara cadangan
 │   ├── types.ts                # Tipe aktivitas, target, dan status kamera
 │   ├── styles.css              # Layout dan tampilan
 │   └── main.tsx                # Entry point dan registrasi service worker
@@ -156,7 +174,7 @@ Untuk pengujian manual, coba kedua kategori tanpa kamera, tombol ulangi/lewati/s
 | `npm` tidak ditemukan atau versi Node ditolak | Pasang Node.js yang memenuhi prasyarat, lalu buka ulang Terminal. |
 | Port 5173 sudah dipakai | Gunakan URL yang ditampilkan Vite atau jalankan `npm run dev -- --port 5174`. |
 | Kamera tidak menyala | Periksa izin situs dan sistem operasi, gunakan localhost/HTTPS, lalu tutup aplikasi lain yang memakai kamera. |
-| Penyiapan kamera gagal | Pastikan jsDelivr dan Google Cloud Storage dapat diakses serta akselerasi grafis browser tersedia. Pilih mode tanpa kamera jika masih gagal. |
+| Gambar terlihat tetapi deteksi tidak aktif | Pastikan Google Cloud Storage dapat diakses dan akselerasi grafis browser aktif. Kembali ke beranda dan mulai lagi untuk mencoba ulang. |
 | Gerakan sulit terbaca | Tambahkan pencahayaan dan pastikan tangan serta target tubuh masuk frame. Gunakan tombol manual jika diperlukan. |
 | Suara tidak keluar atau terdengar kaku | Aktifkan suara di beranda, periksa volume, tekan ulangi instruksi, dan periksa ketersediaan voice Bahasa Indonesia pada perangkat. |
 | Versi lama masih muncul setelah deploy | Tutup lalu buka kembali aplikasi. Jika masih sama, hapus service worker/cache situs melalui pengaturan browser; aset offline perlu diunduh ulang. |

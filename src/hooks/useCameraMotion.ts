@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import wasmLoader from "@mediapipe/tasks-vision/vision_wasm_internal.js?url";
+import wasmBinary from "@mediapipe/tasks-vision/vision_wasm_internal.wasm?url";
+import fallbackLoader from "@mediapipe/tasks-vision/vision_wasm_nosimd_internal.js?url";
+import fallbackBinary from "@mediapipe/tasks-vision/vision_wasm_nosimd_internal.wasm?url";
 import type { CameraStatus, Target } from "../types";
 
 type Point = { x: number; y: number; visibility?: number };
@@ -9,7 +13,6 @@ type VisionTask = {
 
 type Detectors = { pose: VisionTask; hands: VisionTask; face: VisionTask };
 
-const WASM_ROOT = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32/wasm";
 const MODELS = {
   pose: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
   hands: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task",
@@ -140,7 +143,9 @@ function bodyTargetMatches(target: Target, pose: Point[], hands: Point[]): boole
 export function useCameraMotion(target: Target | null, onMatch: () => void) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const requestRef = useRef(0);
   const detectorsRef = useRef<Detectors | null>(null);
+  const loadingRef = useRef<Promise<Detectors> | null>(null);
   const onMatchRef = useRef(onMatch);
   const frameRef = useRef<number | null>(null);
   const lastRunRef = useRef(0);
@@ -159,9 +164,11 @@ export function useCameraMotion(target: Target | null, onMatch: () => void) {
 
   const createDetectors = useCallback(async (): Promise<Detectors> => {
     const vision = await import("@mediapipe/tasks-vision");
-    const fileset = await vision.FilesetResolver.forVisionTasks(WASM_ROOT);
+    const fileset = await vision.FilesetResolver.isSimdSupported()
+      ? { wasmLoaderPath: wasmLoader, wasmBinaryPath: wasmBinary }
+      : { wasmLoaderPath: fallbackLoader, wasmBinaryPath: fallbackBinary };
     const baseOptions = (modelAssetPath: string) => ({ modelAssetPath, delegate: "GPU" as const });
-    const [pose, hands, face] = await Promise.all([
+    const tasks = await Promise.allSettled([
       vision.PoseLandmarker.createFromOptions(fileset, {
         baseOptions: baseOptions(MODELS.pose),
         runningMode: "VIDEO",
@@ -184,13 +191,33 @@ export function useCameraMotion(target: Target | null, onMatch: () => void) {
         minTrackingConfidence: 0.45
       })
     ]);
-    return { pose, hands, face } as unknown as Detectors;
+    const [pose, hands, face] = tasks;
+    if (pose.status === "fulfilled" && hands.status === "fulfilled" && face.status === "fulfilled") {
+      return { pose: pose.value, hands: hands.value, face: face.value };
+    }
+    for (const task of tasks) if (task.status === "fulfilled") task.value.close();
+    throw new Error("Model deteksi gagal dimuat.");
+  }, []);
+
+  const stopCamera = useCallback(() => {
+    requestRef.current++;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    lastFaceRef.current = null;
+    setFaceMeshes([]);
+    setPoseMeshes([]);
+    setError(null);
+    setStatus("off");
   }, []);
 
   const startCamera = useCallback(async () => {
+    const request = ++requestRef.current;
     if (!navigator.mediaDevices?.getUserMedia) {
-      setStatus("unsupported");
-      setError("Kamera tidak didukung oleh perangkat ini.");
+      setStatus("error");
+      setError(window.isSecureContext
+        ? "Browser ini tidak mendukung kamera. Coba buka di Chrome atau Safari."
+        : "Kamera memerlukan HTTPS atau localhost. Alamat IP dengan HTTP tidak bisa mengakses kamera.");
       return false;
     }
 
@@ -201,30 +228,51 @@ export function useCameraMotion(target: Target | null, onMatch: () => void) {
         audio: false,
         video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }
       });
+      if (request !== requestRef.current || !videoRef.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
       streamRef.current = stream;
-      if (!videoRef.current) throw new Error("Video belum siap.");
       videoRef.current.srcObject = stream;
-      await videoRef.current.play();
-      detectorsRef.current ??= await createDetectors();
-      setStatus("ready");
+      setStatus("loading");
       return true;
     } catch (reason) {
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
+      if (request !== requestRef.current) return false;
+      stopCamera();
       setStatus("error");
-      setError(reason instanceof Error ? reason.message : "Kamera belum bisa dinyalakan.");
+      const name = reason instanceof Error ? reason.name : "";
+      setError(name === "NotAllowedError" ? "Izinkan kamera di pengaturan situs dan perangkat, lalu coba lagi."
+        : name === "NotFoundError" ? "Kamera tidak ditemukan. Periksa sambungan kamera, lalu coba lagi."
+        : "Kamera tidak bisa dibuka. Tutup aplikasi lain yang memakai kamera, lalu coba lagi.");
       return false;
     }
-  }, [createDetectors]);
+  }, [stopCamera]);
 
-  const stopCamera = useCallback(() => {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setFaceMeshes([]);
-    setPoseMeshes([]);
-    setStatus("off");
-  }, []);
+  useEffect(() => {
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    if (status !== "loading" || !video || !stream) return;
+    const current = () => streamRef.current === stream;
+    void video.play().then(async () => {
+      if (!current()) return;
+      try {
+        loadingRef.current ??= createDetectors();
+        const detectors = await loadingRef.current;
+        if (current()) {
+          detectorsRef.current = detectors;
+          setStatus("ready");
+        }
+      } catch {
+        loadingRef.current = null;
+        if (current()) setStatus("preview");
+      }
+    }, () => {
+      if (!current()) return;
+      stopCamera();
+      setStatus("error");
+      setError("Gambar kamera tidak bisa diputar. Coba mulai lagi.");
+    });
+  }, [status, createDetectors, stopCamera]);
 
   useEffect(() => {
     matchStreakRef.current = 0;
@@ -288,8 +336,12 @@ export function useCameraMotion(target: Target | null, onMatch: () => void) {
 
   useEffect(
     () => () => {
+      requestRef.current++;
       streamRef.current?.getTracks().forEach((track) => track.stop());
-      Object.values(detectorsRef.current ?? {}).forEach((detector) => detector.close?.());
+      streamRef.current = null;
+      void loadingRef.current?.then(detectors => {
+        Object.values(detectors).forEach(detector => detector.close?.());
+      }, () => {});
     },
     []
   );

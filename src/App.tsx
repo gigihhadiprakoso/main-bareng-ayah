@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import FaceTrace from "./FaceTrace";
 import { ACTIVITIES, CATEGORIES, activitiesFor } from "./data/activities";
+import { reactions } from "./data/narration";
 import { useCameraMotion } from "./hooks/useCameraMotion";
 import { useSpeech } from "./hooks/useSpeech";
 import type { Activity, Category } from "./types";
 import "./styles.css";
 
 type Screen = "home" | "duration" | "category" | "setup" | "play" | "done";
+type Result = "matched" | "tried" | "skipped";
 
 const SESSION_OPTIONS = [3, 5] as const;
 
@@ -27,31 +29,19 @@ export default function App() {
   const [playlist, setPlaylist] = useState<Activity[]>([]);
   const [index, setIndex] = useState(0);
   const [remaining, setRemaining] = useState(180);
-  const [cameraOn, setCameraOn] = useState(false);
   const [notice, setNotice] = useState("");
-  const [detected, setDetected] = useState(false);
-  const { enabled: soundOn, setEnabled: setSoundOn, speak, voiceName } = useSpeech();
+  const [result, setResult] = useState<Result | null>(null);
+  const { enabled: soundOn, setEnabled: setSoundOn, speak, stop, prepare, voiceName } = useSpeech();
+  const prompt = useRef<Promise<void>>(Promise.resolve());
+  const [replay, setReplay] = useState(0);
 
   const activity = playlist[index] ?? ACTIVITIES[0];
 
-  const finishActivity = useCallback(
-    (wasDetected: boolean) => {
-      if (detected || screen !== "play") return;
-      setDetected(true);
-      const message = wasDetected ? `Hebat! Kamu menemukan ${activity.title.toLowerCase()}.` : "Bagus sudah mencoba bersama Ayah.";
-      setNotice(wasDetected ? "Gerakan terdeteksi!" : "Sudah dicoba bersama Ayah.");
-      speak(message, wasDetected ? "celebrate" : "gentle");
-      window.setTimeout(() => {
-        setIndex((current) => (current + 1) % playlist.length);
-        setDetected(false);
-        setNotice("");
-      }, 1300);
-    },
-    [activity.title, detected, playlist.length, screen, speak]
-  );
-
-  const camera = useCameraMotion(screen === "play" && cameraOn ? activity.target : null, () => finishActivity(true));
+  const camera = useCameraMotion(screen === "play" ? activity.target : null, () => {
+    setResult(current => current ?? "matched");
+  });
   const { stopCamera } = camera;
+  const cameraOn = screen === "play" && ["loading", "ready", "preview"].includes(camera.status);
 
   const chooseCategory = (nextCategory: Category) => {
     setCategory(nextCategory);
@@ -59,19 +49,19 @@ export default function App() {
   };
 
   const begin = async (withCamera: boolean) => {
+    prepare();
     setNotice("");
-    setCameraOn(false);
     if (withCamera) {
-      const started = await camera.startCamera();
-      setCameraOn(started);
-      if (!started) setNotice("Kamera belum siap. Kita tetap bisa bermain bersama tanpa deteksi.");
+      if (!await camera.startCamera()) return;
+    } else {
+      stopCamera();
     }
     setScreen("play");
   };
 
   const restart = () => {
+    stop();
     stopCamera();
-    setCameraOn(false);
     setScreen("home");
     setNotice("");
   };
@@ -82,41 +72,73 @@ export default function App() {
     setPlaylist(nextPlaylist);
     setIndex(0);
     setRemaining(duration * 60);
-    setDetected(false);
+    setResult(null);
   }, [category, duration, screen]);
 
   useEffect(() => {
-    if (screen !== "play") return;
-    speak(activity.childPrompt, "invite");
-    const timeout = window.setTimeout(() => {
-      setNotice("Tidak apa-apa. Ayah contohkan dulu, atau pilih Lewati.");
-      speak("tidak apa-apa. Ayah contohkan dulu.", "gentle");
-    }, 15000);
-    return () => window.clearTimeout(timeout);
-  }, [activity.id, screen, speak]);
+    if (screen !== "play" || result) return;
+    setNotice("");
+    let cancelled = false;
+    let timeout: number;
+    prompt.current = speak(activity.target);
+    prompt.current.then(() => {
+      if (cancelled) return;
+      timeout = window.setTimeout(() => {
+        setNotice("Tidak apa-apa. Ayah contohkan dulu, atau pilih Lewati.");
+        prompt.current = speak("help");
+      }, 15000);
+    });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+    };
+  }, [activity.target, replay, result, screen, speak]);
+
+  useEffect(() => {
+    if (screen !== "play" || !result) return;
+    const praise = ["great", "yes", "yay"] as const;
+    const cue = result === "matched" ? praise[index % praise.length] : result;
+    setNotice(reactions[cue]);
+    let cancelled = false;
+    const pause = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms));
+    const respond = async () => {
+      // Deteksi kamera bisa selesai sebelum narator selesai berbicara.
+      if (result === "matched" && soundOn) {
+        await prompt.current;
+        await pause(160);
+      }
+      if (cancelled) return;
+      await speak(cue);
+      if (soundOn && !cancelled) await pause(result === "skipped" ? 180 : 350);
+    };
+    Promise.all([pause(1300), respond()]).then(() => {
+      if (cancelled) return;
+      setIndex(current => (current + 1) % playlist.length);
+      setResult(null);
+      setNotice("");
+    });
+    return () => { cancelled = true; };
+  }, [index, playlist.length, result, screen, soundOn, speak]);
 
   useEffect(() => {
     if (screen !== "play") return;
-    const interval = window.setInterval(() => {
-      setRemaining((seconds) => {
-        if (seconds > 1) return seconds - 1;
-        window.clearInterval(interval);
-        stopCamera();
-        setCameraOn(false);
-        setScreen("done");
-        speak("Waktunya selesai. Sekarang lanjut bermain tanpa layar.", "gentle");
-        return 0;
-      });
-    }, 1000);
+    const interval = window.setInterval(() => setRemaining(seconds => seconds - 1), 1000);
     return () => window.clearInterval(interval);
-  }, [screen, speak, stopCamera]);
+  }, [screen]);
+
+  useEffect(() => {
+    if (screen !== "play" || remaining > 0) return;
+    stopCamera();
+    setScreen("done");
+    void speak("done");
+  }, [remaining, screen, speak, stopCamera]);
 
   const progress = useMemo(() => `${index + 1} dari ${playlist.length || 1}`, [index, playlist.length]);
 
   return (
-    <main className={`app-shell ${cameraOn && screen === "play" ? "camera-playing" : ""}`}>
-      <video ref={camera.videoRef} className={cameraOn && screen === "play" ? "camera-fullscreen" : "camera-hidden"} muted playsInline />
-      <FaceTrace video={camera.videoRef.current} faces={camera.faceMeshes} poses={camera.poseMeshes} target={activity.target} visible={cameraOn && screen === "play"} />
+    <main className={`app-shell ${cameraOn ? "camera-playing" : ""}`}>
+      <video ref={camera.videoRef} className={cameraOn ? "camera-fullscreen" : "camera-hidden"} autoPlay muted playsInline />
+      {cameraOn && <FaceTrace video={camera.videoRef.current} faces={camera.faceMeshes} poses={camera.poseMeshes} target={activity.target} visible={camera.status === "ready"} />}
 
       <header className="topbar">
         <button className="brand" type="button" onClick={restart} aria-label="Kembali ke beranda">
@@ -180,7 +202,7 @@ export default function App() {
 
       {screen === "setup" && (
         <section className="card setup">
-          <button className="back" type="button" onClick={() => setScreen("category")}>← Kembali</button>
+          <button className="back" type="button" onClick={() => { stopCamera(); setScreen("category"); }}>← Kembali</button>
           <div className="big-emoji" aria-hidden="true">{category === "body" ? "👀" : "🙌"}</div>
           <p className="eyebrow">SIAP BERMAIN</p>
           <h1>{category === "body" ? "Kenali Tubuhku" : "Gerak Bersama"}</h1>
@@ -192,7 +214,7 @@ export default function App() {
             <button className="button secondary" type="button" onClick={() => void begin(false)}>Main tanpa kamera</button>
           </div>
           <p className="privacy-note">🔒 Kamera hanya dianalisis di perangkat ini. Tidak ada video yang disimpan atau dikirim.</p>
-          {camera.error && <p className="alert">{camera.error}</p>}
+          {camera.error && <p className="alert" role="alert">{camera.error}</p>}
         </section>
       )}
 
@@ -204,12 +226,17 @@ export default function App() {
             <p className="eyebrow">AYO BERSAMA AYAH</p>
             <h1>{activity.childPrompt}</h1>
             <p className="parent-prompt">Untuk Ayah: {activity.parentPrompt}</p>
-            {notice && <p className={`notice ${detected ? "success" : ""}`}>{notice}</p>}
-            {cameraOn && <p className="camera-status">{camera.status === "ready" ? "Kamera sedang melihat gerakan bersama." : "Menyiapkan deteksi…"}</p>}
+            {notice && <p className={`notice ${result ? "success" : ""}`}>{notice}</p>}
+            {camera.error && <p className="alert" role="alert">{camera.error}</p>}
+            {cameraOn && camera.status !== "ready" && (
+              <p className="camera-status" role="status">
+                {camera.status === "loading" ? "Menyiapkan deteksi…" : "Deteksi otomatis tidak aktif. Gunakan tombol di bawah."}
+              </p>
+            )}
             <div className="activity-actions">
-              <button className="button round" type="button" onClick={() => speak(activity.childPrompt, "invite")} aria-label="Ulangi instruksi">🔊</button>
-              <button className="button secondary" type="button" disabled={detected} onClick={() => finishActivity(false)}>Lewati</button>
-              <button className="button primary" type="button" disabled={detected} onClick={() => finishActivity(false)}>Sudah mencoba</button>
+              <button className="button round" type="button" disabled={!!result || !soundOn} onClick={() => setReplay(count => count + 1)} aria-label="Ulangi instruksi">🔊</button>
+              <button className="button secondary" type="button" disabled={!!result} onClick={() => setResult("skipped")}>Lewati</button>
+              <button className="button primary" type="button" disabled={!!result} onClick={() => setResult("tried")}>Sudah mencoba</button>
             </div>
           </article>
         </section>

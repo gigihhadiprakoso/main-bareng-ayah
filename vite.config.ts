@@ -18,10 +18,10 @@ export default defineConfig({
         icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }]
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,svg,png,webp,mp3,ogg,task,wasm}"],
+        globPatterns: ["**/*.{js,css,html,svg,png,webp,mp3,ogg,wav,m4a,task}"],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/npm\/\@mediapipe\/tasks-vision\/.*$/i,
+            urlPattern: /\/assets\/vision_wasm_[^/]+\.wasm$/,
             handler: "CacheFirst",
             options: { cacheName: "mediapipe-wasm", expiration: { maxEntries: 12, maxAgeSeconds: 60 * 60 * 24 * 30 } }
           },

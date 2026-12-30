@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "narration": "node --experimental-strip-types scripts/narration.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },
